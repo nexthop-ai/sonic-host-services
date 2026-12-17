@@ -83,6 +83,11 @@ class TestAaaServerFields(TestCase):
             stack.enter_context(mock.patch.object(hostcfgd.os.path, 'exists', return_value=True))
             stack.enter_context(mock.patch.object(hostcfgd.os, 'chmod'))
             stack.enter_context(mock.patch.object(hostcfgd.os, 'rename'))
+<<<<<<< HEAD
+=======
+            stack.enter_context(mock.patch.object(hostcfgd.os, 'unlink'))
+            stack.enter_context(mock.patch.object(hostcfgd.os, 'listdir', return_value=[]))
+>>>>>>> 06fe458 (NOS-26340: [hostcfgd] Make common-auth-sonic readable by root only (#328))
             stack.enter_context(mock.patch.object(hostcfgd.subprocess, 'check_call'))
             stack.enter_context(mock.patch.object(aaa, 'modify_single_file'))
             stack.enter_context(mock.patch.object(aaa, 'notify_audisp_tacplus_reload_config'))

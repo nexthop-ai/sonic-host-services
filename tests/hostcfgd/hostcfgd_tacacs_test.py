@@ -4,6 +4,7 @@ import importlib.util
 import filecmp
 import shutil
 import os
+import stat
 import sys
 from swsscommon import swsscommon
 
@@ -64,6 +65,8 @@ class TestHostcfgdTACACS(TestCase):
 
         shutil.rmtree( op_path, ignore_errors=True)
         os.mkdir( op_path)
+        with open(op_path + "/common-auth-sonic.tmp", "w") as f:
+            f.write("stale")
 
         shutil.copyfile( sop_path + "/sshd.old", op_path + "/sshd")
         shutil.copyfile( sop_path + "/login.old", op_path + "/login")
@@ -97,7 +100,8 @@ class TestHostcfgdTACACS(TestCase):
         sop_path = sample_output_path + "/" +  test_name + "_" + config_name
         host_config_daemon = self.mock_hostcfgd(test_data, config_name, op_path, sop_path)
 
-        self.render_config_file(host_config_daemon)
+        with mock.patch.object(hostcfgd.os, 'open', wraps=os.open) as os_open:
+            self.render_config_file(host_config_daemon)
 
         dcmp = filecmp.dircmp(sop_path, op_path)
         diff_output = ""
@@ -108,6 +112,9 @@ class TestHostcfgdTACACS(TestCase):
             diff_output += self.run_diff( dcmp.left + "/" + name,\
                 dcmp.right + "/" + name)
         self.assertTrue(len(diff_output) == 0, diff_output)
+        self.assertEqual(stat.S_IMODE(os.stat(hostcfgd.PAM_AUTH_CONF).st_mode), 0o600)
+        os_open.assert_called_once_with(hostcfgd.PAM_AUTH_CONF + ".tmp", mock.ANY, 0o600)
+        self.assertTrue(os_open.call_args.args[1] & os.O_EXCL)
 
 
     @parameterized.expand(HOSTCFGD_TEST_TACACS_VECTOR)

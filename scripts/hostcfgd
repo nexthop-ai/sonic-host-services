@@ -838,10 +838,14 @@ class AaaCfg(object):
             pam_conf = template.render(auth=authentication, src_ip=src_ip, servers=servers_conf)
 
         # Use rename(), which is atomic (on the same fs) to avoid empty file
-        with open(PAM_AUTH_CONF + ".tmp", 'w') as f:
+        tmp = PAM_AUTH_CONF + ".tmp"
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        with open(tmp, 'w', opener=lambda path, flags: os.open(path, flags | os.O_EXCL, 0o600)) as f:
             f.write(pam_conf)
-        os.chmod(PAM_AUTH_CONF + ".tmp", 0o644)
-        os.rename(PAM_AUTH_CONF + ".tmp", PAM_AUTH_CONF)
+        os.rename(tmp, PAM_AUTH_CONF)
 
         if os.path.isfile(PAM_SESSION_CONF):
             # Support to add home directory to LDAP AAA users
