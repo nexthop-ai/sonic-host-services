@@ -1817,6 +1817,9 @@ class DeviceMetaCfg(object):
                                               ' hostname: {}'.format(e))
                 return
             run_cmd(['sudo', 'monit', 'reload'])
+            # rsyslog.conf is rendered with the hostname, and rsyslogd keeps the one it started with.
+            run_cmd(['systemctl', 'restart', 'rsyslog-config'])
+            syslog.syslog(syslog.LOG_INFO, 'DeviceMetaCfg: Restarted rsyslog-config after hostname change')
 
     def apply_timezone_if_needed(self, new_tz):
         """

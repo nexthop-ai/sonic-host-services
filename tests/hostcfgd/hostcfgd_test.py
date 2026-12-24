@@ -417,6 +417,7 @@ class TestHostcfgdDaemon(TestCase):
             expected = [
                 call(['sudo', 'service', 'hostname-config', 'restart']),
                 call(['sudo', 'monit', 'reload']),
+                call(['systemctl', 'restart', 'rsyslog-config']),
                 call(['timedatectl', 'set-timezone', 'Europe/Kyiv']),
                 call(['systemctl', 'restart', 'rsyslog']),
             ]
@@ -439,6 +440,8 @@ class TestHostcfgdDaemon(TestCase):
                     call(original_syslog.LOG_ERR, 'Hostname was not updated: Empty not allowed')
                 ]
                 mocked_syslog.syslog.assert_has_calls(expected)
+                assert call(['systemctl', 'restart', 'rsyslog-config']) not in \
+                    mocked_subprocess.check_call.call_args_list
 
         daemon.devmetacfg.hostname = "SameHostName"
         HOSTCFG_DAEMON_CFG_DB["DEVICE_METADATA"]["localhost"]["hostname"] = daemon.devmetacfg.hostname
@@ -455,6 +458,8 @@ class TestHostcfgdDaemon(TestCase):
                     call(original_syslog.LOG_INFO, 'Hostname was not updated: Already set up with the same name: SameHostName')
                 ]
                 mocked_syslog.syslog.assert_has_calls(expected)
+                assert call(['systemctl', 'restart', 'rsyslog-config']) not in \
+                    mocked_subprocess.check_call.call_args_list
 
         daemon.devmetacfg.syslog_with_osversion = "false"
         HOSTCFG_DAEMON_CFG_DB["DEVICE_METADATA"]["localhost"]["syslog_with_osversion"] = 'true'
