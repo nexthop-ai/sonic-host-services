@@ -559,6 +559,418 @@ class TestHostcfgdDaemon(TestCase):
                 mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled' : "false"})
                 assert mgmtiface.mgmt_vrf_enabled == "false"
 
+<<<<<<< HEAD
+=======
+    def test_mgmtvrf_starts_chrony_when_interfaces_config_fails(self):
+        mgmtiface = self._snmp_mgmtiface([])
+
+        def fail_interfaces_config(cmd, *args):
+            if cmd == ['systemctl', 'restart', 'interfaces-config']:
+                raise CalledProcessError(returncode=1, cmd=cmd, output="")
+
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mocked_run_cmd.side_effect = fail_interfaces_config
+
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled' : "true"})
+
+            expected = [
+                call(['systemctl', 'stop', 'chrony'], True, True),
+                call(['systemctl', 'restart', 'interfaces-config'], True, True),
+                call(['systemctl', 'start', 'chrony'], True, False)
+            ]
+            mocked_run_cmd.assert_has_calls(expected)
+            assert mgmtiface.mgmt_vrf_enabled == "false"
+
+    def test_mgmtvrf_retries_when_chrony_fails_to_start(self):
+        mgmtiface = self._snmp_mgmtiface([])
+
+        def fail_chrony_start(cmd, log_err=True, raise_exception=False):
+            if cmd == ['systemctl', 'start', 'chrony'] and raise_exception:
+                raise CalledProcessError(returncode=1, cmd=cmd, output="")
+
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mocked_run_cmd.side_effect = fail_chrony_start
+
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled' : "true"})
+
+            expected = [
+                call(['systemctl', 'start', 'chrony'], True, True),
+                call(['systemctl', 'start', 'chrony'], True, False)
+            ]
+            mocked_run_cmd.assert_has_calls(expected)
+            # The cache must not advance while chrony is down, otherwise a
+            # repeat of the same event returns at the guard without retrying.
+            assert mgmtiface.mgmt_vrf_enabled == "false"
+
+    RESTART_INTERFACES_CONFIG = call(['systemctl', 'restart', 'interfaces-config'], True, True)
+
+    def test_mgmt_port_admin_status_restarts_interfaces_config(self):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {}, {'eth0': {'admin_status': 'up', 'alias': 'eth0'}})
+
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'down', 'alias': 'eth0'})
+            assert mocked_run_cmd.call_args_list == [self.RESTART_INTERFACES_CONFIG]
+
+            # Neither a repeat nor a change to another field touches the port.
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'down', 'alias': 'eth0'})
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'down', 'description': 'oob'})
+            assert mocked_run_cmd.call_args_list == [self.RESTART_INTERFACES_CONFIG]
+
+            # Deleting the row brings the port back up.
+            mgmtiface.update_mgmt_port('eth0', {})
+            assert mocked_run_cmd.call_args_list == [self.RESTART_INTERFACES_CONFIG] * 2
+            assert mgmtiface.mgmt_port_down == {'eth0': False}
+
+    def test_mgmt_port_loaded_down_restarts_when_brought_up(self):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {}, {'eth0': {'admin_status': 'down'}})
+
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'down'})
+            mocked_run_cmd.assert_not_called()
+
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'up'})
+            assert mocked_run_cmd.call_args_list == [self.RESTART_INTERFACES_CONFIG]
+
+    @parameterized.expand([
+        ('no_row', {}, {'admin_status': 'up'}),
+        ('no_field', {'eth0': {'alias': 'eth0'}}, {'admin_status': 'up'}),
+        ('row_added_up', {}, {'alias': 'eth0'}),
+        ('row_deleted_up', {'eth0': {'admin_status': 'up'}}, {}),
+    ])
+    def test_mgmt_port_absent_admin_status_is_up(self, _, initial, data):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {}, initial)
+
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mgmtiface.update_mgmt_port('eth0', data)
+            mocked_run_cmd.assert_not_called()
+
+    def test_mgmt_port_retries_when_interfaces_config_fails(self):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {}, {})
+
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mocked_run_cmd.side_effect = CalledProcessError(returncode=1, cmd='', output='')
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'down'})
+            assert mgmtiface.mgmt_port_down == {'eth0': None}
+
+            mocked_run_cmd.side_effect = None
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'down'})
+            assert mocked_run_cmd.call_args_list == [self.RESTART_INTERFACES_CONFIG] * 2
+            assert mgmtiface.mgmt_port_down == {'eth0': True}
+
+    def test_mgmt_port_reverts_after_a_failed_restart_that_applied(self):
+        # interfaces-config exits 1 after bringing the port up when it had to
+        # repair a static address; setting it back down must still restart.
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {}, {'eth0': {'admin_status': 'down'}})
+
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mocked_run_cmd.side_effect = CalledProcessError(returncode=1, cmd='', output='')
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'up'})
+
+            mocked_run_cmd.side_effect = None
+            mgmtiface.update_mgmt_port('eth0', {'admin_status': 'down'})
+            assert mocked_run_cmd.call_args_list == [self.RESTART_INTERFACES_CONFIG] * 2
+            assert mgmtiface.mgmt_port_down == {'eth0': True}
+
+    def test_mgmt_port_event_restarts_interfaces_config_through_daemon(self):
+        MockConfigDb.set_config_db(dict(HOSTCFG_DAEMON_CFG_DB,
+                                        MGMT_PORT={'eth0': {'admin_status': 'up'}}))
+        MockConfigDb.event_queue = [('MGMT_PORT', 'eth0')]
+        daemon = hostcfgd.HostConfigDaemon()
+        daemon.register_callbacks()
+        daemon.aaacfg = mock.MagicMock()
+        daemon.iptables = mock.MagicMock()
+        daemon.passwcfg = mock.MagicMock()
+        daemon.dnscfg = mock.MagicMock()
+        # Loaded down, so the event bringing it up restarts only if the initial
+        # data reached the cache.
+        daemon.load(dict(HOSTCFG_DAEMON_INIT_CFG_DB, MGMT_PORT={'eth0': {'admin_status': 'down'}}))
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            try:
+                daemon.start()
+            except TimeoutError:
+                pass
+
+            assert mocked_run_cmd.call_args_list.count(self.RESTART_INTERFACES_CONFIG) == 1
+            assert daemon.mgmtifacecfg.mgmt_port_down == {'eth0': False}
+
+    def _snmp_mgmtiface(self, agents, mgmt_prefix='10.250.0.2/24'):
+        MockConfigDb.set_config_db({
+            'MGMT_INTERFACE': {'eth0|' + mgmt_prefix: {'gwaddr': '10.250.0.1'}},
+            'SNMP_AGENT_ADDRESS_CONFIG': {key: {} for key in agents},
+        })
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {'vrf_global': {'mgmtVrfEnabled': "false"}})
+        return mgmtiface
+
+    def _snmp_restart_calls(self, mocked_run_cmd):
+        return [c for c in mocked_run_cmd.call_args_list
+                if c.args[0][:2] in (['systemctl', 'restart'], ['systemctl', 'reset-failed'])
+                and c.args[0][-1] == 'snmp']
+
+    def test_mgmtvrf_enable_restarts_snmp_with_mgmt_agent(self):
+        mgmtiface = self._snmp_mgmtiface(['10.250.0.2|161|mgmt'])
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'):
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        assert self._snmp_restart_calls(mocked_run_cmd) == [
+            call(['systemctl', 'reset-failed', 'snmp'], False, False),
+            call(['systemctl', 'restart', 'snmp'], False, True),
+        ]
+        mocked_run_cmd.assert_has_calls([
+            call(['systemctl', 'start', 'chrony'], True, True),
+            call(['systemctl', 'reset-failed', 'snmp'], False, False),
+            call(['systemctl', 'restart', 'snmp'], False, True),
+        ])
+        assert mgmtiface.mgmt_vrf_enabled == "true"
+
+    def test_mgmtvrf_event_restarts_snmp_through_daemon(self):
+        MockConfigDb.set_config_db(dict(HOSTCFG_DAEMON_CFG_DB,
+                                        SNMP_AGENT_ADDRESS_CONFIG={'1.2.3.4|161|mgmt': {}}))
+        MockConfigDb.event_queue = [(swsscommon.CFG_MGMT_VRF_CONFIG_TABLE_NAME, 'vrf_global')]
+        daemon = hostcfgd.HostConfigDaemon()
+        daemon.register_callbacks()
+        daemon.aaacfg = mock.MagicMock()
+        daemon.iptables = mock.MagicMock()
+        daemon.passwcfg = mock.MagicMock()
+        daemon.dnscfg = mock.MagicMock()
+        daemon.load(HOSTCFG_DAEMON_INIT_CFG_DB)
+        with mock.patch('hostcfgd.check_output_pipe'), \
+                mock.patch('hostcfgd.subprocess') as mocked_subprocess:
+            popen_mock = mock.Mock()
+            popen_mock.configure_mock(**{'communicate.return_value': ('output', 'error')})
+            mocked_subprocess.Popen.return_value = popen_mock
+            try:
+                daemon.start()
+            except TimeoutError:
+                pass
+
+            mocked_subprocess.check_call.assert_has_calls([
+                call(['systemctl', 'start', 'chrony']),
+                call(['systemctl', 'reset-failed', 'snmp']),
+                call(['systemctl', 'restart', 'snmp']),
+            ])
+
+    @parameterized.expand([
+        ('enable_empty_table', [], "true", None),
+        ('enable_only_default_row_on_mgmt_ip', ['10.250.0.2|161|default'], "true", 'are in the default vrf'),
+        ('enable_default_row_on_mgmt_ip', ['10.250.0.2|161|mgmt', '10.250.0.2|162|default'], "true",
+         'are in the default vrf'),
+        ('enable_vrfless_row_on_mgmt_ip', ['10.250.0.2|161|mgmt', '10.250.0.2|162|'], "true",
+         'are in the default vrf'),
+        ('enable_default_row_off_mgmt_ip', ['10.1.0.32|161|default'], "true", None),
+        ('disable_empty_table', [], "false", None),
+        ('disable_only_mgmt_row', ['10.250.0.2|161|mgmt'], "false", 'are in the mgmt vrf'),
+        ('disable_mgmt_row', ['10.250.0.2|161|', '10.250.0.2|162|mgmt'], "false", 'are in the mgmt vrf'),
+        ('disable_default_row_off_mgmt_ip', ['10.1.0.32|161|default'], "false", None),
+    ])
+    def test_mgmtvrf_skips_snmp_restart(self, _, agents, enabled, warning):
+        mgmtiface = self._snmp_mgmtiface(agents)
+        mgmtiface.mgmt_vrf_enabled = "true" if enabled == "false" else "false"
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'), \
+                mock.patch('hostcfgd.syslog.syslog') as mocked_syslog:
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': enabled})
+
+        assert self._snmp_restart_calls(mocked_run_cmd) == []
+        assert mgmtiface.mgmt_vrf_enabled == enabled
+        warnings = [c.args[1] for c in mocked_syslog.call_args_list
+                    if c.args[0] == hostcfgd.syslog.LOG_WARNING]
+        if warning:
+            assert len(warnings) == 1 and warning in warnings[0]
+        else:
+            assert warnings == []
+
+    def test_mgmtvrf_skips_snmp_restart_for_differently_written_mgmt_ip(self):
+        mgmtiface = self._snmp_mgmtiface(['fc00:2::32|161|mgmt', 'fc00:2:0::32|162|default'],
+                                         mgmt_prefix='FC00:2::32/64')
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'):
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        assert self._snmp_restart_calls(mocked_run_cmd) == []
+
+    def test_mgmtvrf_skips_snmp_restart_for_scoped_agent_ip(self):
+        mgmtiface = self._snmp_mgmtiface(['fe80::1%eth0|161|default'], mgmt_prefix='fe80::1/64')
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'), \
+                mock.patch('hostcfgd.syslog.syslog') as mocked_syslog:
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        assert self._snmp_restart_calls(mocked_run_cmd) == []
+        assert any(c.args[0] == hostcfgd.syslog.LOG_WARNING and 'are in the default vrf' in c.args[1]
+                   for c in mocked_syslog.call_args_list)
+
+    def test_mgmtvrf_skips_snmp_restart_for_default_row_on_dhcp_eth0_ip(self):
+        mgmtiface = self._snmp_mgmtiface(['10.250.0.2|161|mgmt', '10.250.0.2|162|default'])
+        MockConfigDb.mod_config_db({'MGMT_INTERFACE': {}})
+        eth0 = json.dumps([{'ifname': 'eth0', 'addr_info': [{'family': 'inet', 'local': '10.250.0.2'}]}])
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'), \
+                mock.patch('hostcfgd.run_cmd_output', return_value=eth0.encode()) as mocked_output, \
+                mock.patch('hostcfgd.syslog.syslog') as mocked_syslog:
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        mocked_output.assert_called_once_with(['ip', '-j', 'addr', 'show', 'dev', 'eth0'], False)
+        assert self._snmp_restart_calls(mocked_run_cmd) == []
+        assert any(c.args[0] == hostcfgd.syslog.LOG_WARNING and 'are in the default vrf' in c.args[1]
+                   for c in mocked_syslog.call_args_list)
+
+    @parameterized.expand([('disabled',), ('always_disabled',)])
+    def test_mgmtvrf_skips_snmp_restart_when_snmp_feature_is_off(self, state):
+        mgmtiface = self._snmp_mgmtiface(['10.250.0.2|161|mgmt'])
+        MockConfigDb.mod_config_db({'FEATURE': {'snmp': {'state': state}}})
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'), \
+                mock.patch('hostcfgd.syslog.syslog') as mocked_syslog:
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        assert self._snmp_restart_calls(mocked_run_cmd) == []
+        assert mgmtiface.mgmt_vrf_enabled == "true"
+        assert not any(c.args[0] == hostcfgd.syslog.LOG_WARNING for c in mocked_syslog.call_args_list)
+
+    def test_mgmtvrf_snmp_restart_waits_while_snmp_is_activating(self):
+        mgmtiface = self._snmp_mgmtiface(['10.250.0.2|161|mgmt'])
+        events = []
+        states = iter(['activating\n', 'activating\n', 'active\n'])
+
+        def is_active(cmd, **kwargs):
+            events.append(cmd)
+            return mock.Mock(stdout=next(states))
+
+        with mock.patch('hostcfgd.run_cmd', side_effect=lambda cmd, *args: events.append(cmd)), \
+                mock.patch('hostcfgd.run_cmd_pipe'), \
+                mock.patch('hostcfgd.subprocess.run', side_effect=is_active), \
+                mock.patch('hostcfgd.time.sleep') as mocked_sleep:
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        assert mocked_sleep.call_count == 2
+        first_poll = events.index(['systemctl', 'is-active', 'snmp'])
+        assert events[first_poll:first_poll + 5] == [['systemctl', 'is-active', 'snmp']] * 3 + [
+            ['systemctl', 'reset-failed', 'snmp'], ['systemctl', 'restart', 'snmp']]
+
+    def test_mgmtvrf_load_seeds_state_from_config_db_table(self):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {'vrf_global': {'mgmtVrfEnabled': "true"}})
+        assert mgmtiface.mgmt_vrf_enabled == "true"
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'):
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        mocked_run_cmd.assert_not_called()
+
+    def test_mgmtvrf_disabled_when_field_is_gone(self):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {'vrf_global': {'mgmtVrfEnabled': "true"}})
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch.object(mgmtiface, 'restart_snmp_for_mgmt_vrf') as mocked_snmp:
+            mgmtiface.update_mgmt_vrf({})
+
+        assert mocked_run_cmd.call_args_list == [
+            call(['systemctl', 'stop', 'chrony'], True, True),
+            call(['systemctl', 'restart', 'interfaces-config'], True, True),
+            call(['systemctl', 'start', 'chrony'], True, True),
+        ]
+        mocked_snmp.assert_called_once_with("false")
+        assert mgmtiface.mgmt_vrf_enabled == "false"
+
+    @parameterized.expand([
+        ('deleted_row', {}),
+        ('explicit_false', {'mgmtVrfEnabled': "false"}),
+        ('explicit_empty', {'mgmtVrfEnabled': ""}),
+    ])
+    def test_mgmtvrf_stays_disabled_when_loaded_without_row(self, _, data):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {})
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mgmtiface.update_mgmt_vrf(data)
+
+        mocked_run_cmd.assert_not_called()
+        assert mgmtiface.mgmt_vrf_enabled == "false"
+
+    @parameterized.expand([
+        ('deleted_row', {}),
+        ('explicit_false', {'mgmtVrfEnabled': "false"}),
+    ])
+    def test_mgmtvrf_stays_disabled_when_loaded_with_empty_value(self, _, data):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {'vrf_global': {'mgmtVrfEnabled': ""}})
+        assert mgmtiface.mgmt_vrf_enabled == "false"
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            mgmtiface.update_mgmt_vrf(data)
+
+        mocked_run_cmd.assert_not_called()
+
+    def test_mgmtvrf_disabled_by_empty_value(self):
+        mgmtiface = hostcfgd.MgmtIfaceCfg(MockConfigDb())
+        mgmtiface.load({}, {'vrf_global': {'mgmtVrfEnabled': "true"}})
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch.object(mgmtiface, 'restart_snmp_for_mgmt_vrf') as mocked_snmp:
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': ""})
+
+        mocked_run_cmd.assert_any_call(['systemctl', 'restart', 'interfaces-config'], True, True)
+        mocked_snmp.assert_called_once_with("false")
+        assert mgmtiface.mgmt_vrf_enabled == "false"
+
+    def test_mgmtvrf_row_delete_disables_through_daemon(self):
+        MockConfigDb.set_config_db(dict(HOSTCFG_DAEMON_CFG_DB, MGMT_VRF_CONFIG={}))
+        daemon = hostcfgd.HostConfigDaemon()
+        daemon.register_callbacks()
+        daemon.aaacfg = mock.MagicMock()
+        daemon.mgmtifacecfg.load({}, {'vrf_global': {'mgmtVrfEnabled': "true"}})
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd:
+            daemon.config_db.handlers[swsscommon.CFG_MGMT_VRF_CONFIG_TABLE_NAME](
+                swsscommon.CFG_MGMT_VRF_CONFIG_TABLE_NAME, 'vrf_global', None)
+
+        mocked_run_cmd.assert_any_call(['systemctl', 'restart', 'interfaces-config'], True, True)
+        assert daemon.mgmtifacecfg.mgmt_vrf_enabled == "false"
+
+    def test_mgmtvrf_disable_restarts_snmp_with_default_row_on_mgmt_ip(self):
+        mgmtiface = self._snmp_mgmtiface(['10.250.0.2|161|', '10.1.0.32|161|default'])
+        mgmtiface.mgmt_vrf_enabled = "true"
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'):
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "false"})
+
+        assert self._snmp_restart_calls(mocked_run_cmd) == [
+            call(['systemctl', 'reset-failed', 'snmp'], False, False),
+            call(['systemctl', 'restart', 'snmp'], False, True),
+        ]
+        assert mgmtiface.mgmt_vrf_enabled == "false"
+
+    def test_mgmtvrf_default_row_off_mgmt_ip_does_not_block_restart(self):
+        mgmtiface = self._snmp_mgmtiface(['10.250.0.2|161|mgmt', '10.1.0.32|161|default'])
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'):
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        assert call(['systemctl', 'restart', 'snmp'], False, True) in mocked_run_cmd.call_args_list
+
+    def test_mgmtvrf_snmp_restart_failure_does_not_abort_transition(self):
+        mgmtiface = self._snmp_mgmtiface(['10.250.0.2|161|mgmt'])
+
+        def fail_snmp_restart(cmd, log_err=True, raise_exception=False):
+            if cmd == ['systemctl', 'restart', 'snmp']:
+                raise CalledProcessError(returncode=1, cmd=cmd, output="")
+
+        with mock.patch('hostcfgd.run_cmd') as mocked_run_cmd, \
+                mock.patch('hostcfgd.run_cmd_pipe'), \
+                mock.patch('hostcfgd.syslog.syslog') as mocked_syslog:
+            mocked_run_cmd.side_effect = fail_snmp_restart
+            mgmtiface.update_mgmt_vrf({'mgmtVrfEnabled': "true"})
+
+        assert mgmtiface.mgmt_vrf_enabled == "true"
+        mocked_run_cmd.assert_called_with(
+            ["ip", "-4", "route", "del", "default", "dev", "eth0", "metric", "202"], False)
+        assert any(c.args[0] == hostcfgd.syslog.LOG_WARNING and 'restart snmp' in c.args[1]
+                   for c in mocked_syslog.call_args_list)
+
+>>>>>>> 0ebb760 (NOS-24794: [hostcfgd] disable the mgmt VRF when MGMT_VRF_CONFIG is deleted (#325))
     def test_dns_events(self):
         MockConfigDb.set_config_db(HOSTCFG_DAEMON_CFG_DB)
         MockConfigDb.event_queue = [('DNS_NAMESERVER', '1.1.1.1')]

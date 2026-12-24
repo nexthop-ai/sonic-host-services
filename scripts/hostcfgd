@@ -1904,7 +1904,13 @@ class MgmtIfaceCfg(object):
     def load(self, mgmt_iface={}, mgmt_vrf={}):
         # Get initial data
         self.iface_config_data = mgmt_iface
+<<<<<<< HEAD
         self.mgmt_vrf_enabled = mgmt_vrf.get('mgmtVrfEnabled', '')
+=======
+        self.mgmt_vrf_enabled = mgmt_vrf.get('vrf_global', {}).get('mgmtVrfEnabled') or 'false'
+        self.mgmt_port_down = {port: self.is_admin_down(fields)
+                               for port, fields in mgmt_port.items()}
+>>>>>>> 0ebb760 (NOS-24794: [hostcfgd] disable the mgmt VRF when MGMT_VRF_CONFIG is deleted (#325))
         syslog.syslog(syslog.LOG_DEBUG,
                       f'Initial mgmt interface conf: {self.iface_config_data}')
         syslog.syslog(syslog.LOG_DEBUG,
@@ -1935,9 +1941,10 @@ class MgmtIfaceCfg(object):
         syslog.syslog(syslog.LOG_DEBUG, 'MgmtIfaceCfg: mgmt vrf state update')
 
         # Restart mgmt vrf services when mgmt vrf config was changed.
-        # Empty not allowed.
-        enabled = data.get('mgmtVrfEnabled', '')
-        if not enabled or enabled == self.mgmt_vrf_enabled:
+        # A deleted row, or one without the field or with an empty value,
+        # turns the mgmt vrf off.
+        enabled = data.get('mgmtVrfEnabled') or 'false'
+        if enabled == self.mgmt_vrf_enabled:
             return
 
         syslog.syslog(syslog.LOG_INFO, f'Set mgmt vrf state {enabled}')
